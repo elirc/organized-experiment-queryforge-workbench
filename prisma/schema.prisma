@@ -1,0 +1,88 @@
+// This schema models the production Postgres shape even though the learning project
+// runs against mock repositories to avoid requiring installs or a local database.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  ANALYST
+  VIEWER
+}
+
+enum QueryConfigStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum QueryVisibility {
+  PRIVATE
+  TEAM
+  PUBLIC
+}
+
+enum QueryExecutionStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+model User {
+  id             String           @id @default(cuid())
+  email          String           @unique
+  name           String
+  role           UserRole
+  queryConfigs   QueryConfig[]
+  executions     QueryExecution[] @relation("ExecutionActor")
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+}
+
+model QueryConfig {
+  id               String              @id @default(cuid())
+  name             String
+  description      String?
+  status           QueryConfigStatus   @default(DRAFT)
+  visibility       QueryVisibility     @default(PRIVATE)
+  datasetKey       String
+  configJson       Json
+  queryHash        String
+  lastExecutedAt   DateTime?
+  ownerId          String
+  owner            User                @relation(fields: [ownerId], references: [id])
+  executions       QueryExecution[]
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@index([ownerId, status])
+  @@index([queryHash])
+}
+
+model QueryExecution {
+  id                  String               @id @default(cuid())
+  queryConfigId       String?
+  queryConfig         QueryConfig?         @relation(fields: [queryConfigId], references: [id])
+  actorId             String
+  actor               User                 @relation("ExecutionActor", fields: [actorId], references: [id])
+  datasetKey          String
+  queryHash           String
+  compiledSql         String
+  parametersJson      Json
+  status              QueryExecutionStatus
+  rowCount            Int                  @default(0)
+  rowsScanned         Int                  @default(0)
+  durationMs          Int                  @default(0)
+  cacheHit            Boolean              @default(false)
+  errorMessage        String?
+  executedAt          DateTime             @default(now())
+
+  @@index([actorId, executedAt(sort: Desc)])
+  @@index([queryHash, executedAt(sort: Desc)])
+}
