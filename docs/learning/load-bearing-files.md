@@ -55,3 +55,24 @@
 - What it calls: `src/hooks/useDemoSession.ts`, React Query, and `src/lib/query/treeEditor.ts`.
 - What would break or become insecure if this file were wrong: The UI would drift out of sync with server state, or worse, components would start duplicating network logic inconsistently.
 - What a junior engineer would likely miswrite here: They would let presentation components own mutation details and invalidate the wrong query keys.
+
+## Senior review notes (verified)
+
+What a reviewer would raise on each load-bearing file today, with evidence. "Reproduced" items were run with Node (see `testing-rationale.md`).
+
+| File | Note | Evidence | Severity |
+| --- | --- | --- | --- |
+| `src/repositories/orderRepository.ts` | Index narrowing drops rows when the chosen rule is inside an `OR` (Reproduced: 45 vs 90) | `:43-71`, `:76`; rule chosen at `optimizeQuery.ts:41` | High: wrong results |
+| `src/repositories/orderRepository.ts` | `in` is treated as index-friendly by the analyzer but has no index path, so it forces a full scan while `appliedIndexes` claims an index | `:51`; `optimizeQuery.ts:35`; `compileQuery.ts:87` | Low |
+| `src/lib/auth/session.ts` | Missing header resolves to the admin (Reproduced) | `:22` | High in any real deployment |
+| `src/lib/query/validateQuery.ts` | No check on sort direction, integer pagination, value-vs-field type, enum domain, or tree depth (Reproduced C4-C6, D1) | `:65-93` | Medium: Zod covers some of it on HTTP only |
+| `src/lib/query/compileQuery.ts` | Raw interpolation of `direction` (`:71`); no `LIKE` escaping (`:38,41`); the string is never executed so its correctness is untested | `:64-90` | Medium once it is executed |
+| `src/services/queryExecutionService.ts` | Denied and invalid requests are not audited; `FAILED` unreachable in practice | `:71-72` before `:80` | Medium for an audit claim |
+| `src/services/queryExecutionService.ts` | Cache key `role:hash` relies on a 32-bit hash (Reproduced collision) | `:78`; `serializeQuery.ts:47-58` | Low today, easy fix |
+| `src/services/queryConfigService.ts` | `update()` ignores status, so archived configs remain editable | `:53-78` | Low |
+| `src/repositories/queryConfigRepository.ts` | `update`/`updateStatus`/`touchLastExecutedAt` find by id without scoping; safe only because the service checked first | `:80,112,124` | Medium: easy to misuse |
+| `src/repositories/queryConfigRepository.ts` | `TEAM` == `PUBLIC` | `:26` | Low, but misleading in the UI |
+| `src/lib/validation/querySchemas.ts` | Field enum is a hand-written copy of the catalog keys; nothing ties them together | `:13-23` vs `catalog.ts:13-95` | Low: drift risk |
+| `src/hooks/useQueryWorkbench.ts` | Client role checks duplicate server policy | `:184-189` | Low |
+
+The "What a junior engineer would likely miswrite here" line for `src/lib/auth/session.ts` above ("treat any supplied user id as authenticated") describes the current code: any *known* id in the header is accepted with no proof. That is by design for the demo (`session.ts:29-30`), but it should be read as a description of the code, not of a mistake it avoids.

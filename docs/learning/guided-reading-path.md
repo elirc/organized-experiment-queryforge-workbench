@@ -28,7 +28,7 @@
 **Why read this:** This is the server auth entry point.
 **What to look for:** `requireSession()` as the first server-side trust boundary.
 **What to trace:** It is called by every API route in `src/app/api/**/route.ts` and reads session data from `src/lib/db/mockDb.ts`.
-**What a junior would likely miss:** Even demo auth should validate user identity instead of trusting a raw header blindly.
+**What a junior would likely miss:** Even demo auth should validate user identity instead of trusting a raw header blindly. This one checks the header names a known user, but a missing header falls back to `user_admin` (line 22).
 
 ## Step 6 — src/lib/auth/permissions.ts
 **Why read this:** It centralizes RBAC instead of scattering role checks.
@@ -56,7 +56,7 @@
 
 ## Step 10 — src/services/queryExecutionService.ts
 **Why read this:** It is the most important backend flow in the app.
-**What to look for:** The order of operations in `executeInternal()`: permission check, semantic validation, compile, cache lookup, running audit row, repository execution, finalize.
+**What to look for:** The order of operations in `executeInternal()`: permission check, semantic validation, hash, compile, running audit row, cache lookup, repository execution (on a miss), finalize. (Corrected: the `RUNNING` row at line 80 is written before the cache lookup at line 89.)
 **What to trace:** It is called by `src/app/api/query-executions/route.ts` and `src/app/api/query-configs/[queryConfigId]/execute/route.ts`, and it calls `compileQueryPlan()`, `queryResultCache`, `QueryExecutionRepository`, and `OrderRepository`.
 **What a junior would likely miss:** Cache hits still need execution history for observability and auditability.
 
@@ -71,3 +71,17 @@
 **What to look for:** The index-aware narrowing in `getIndexedCandidates()` and the fact that filtering happens before pagination.
 **What to trace:** It is called only by `QueryExecutionService.executeInternal()` and uses `analyzeQueryDefinition()` plus `matchesGroup()`.
 **What a junior would likely miss:** Pagination can mask expensive scans if you measure only returned rows instead of scanned candidates.
+
+## Goal / Check ladder
+
+Work through these after the twelve steps. Each has a check you can do by reading or by running a small script; none needs a database.
+
+1. **Goal:** know where state lives. **Check:** find every place that creates or replaces the mock DB. Answer: `createMockDatabase()` and `resetDefaultMockDatabase()` in `src/lib/db/mockDb.ts:28-53`; `resetDefaultMockDatabase()` has no caller under `src/` or `tests/`.
+2. **Goal:** know what identity a request has. **Check:** state what `requireSession()` returns for no header, an empty header, and `user_viewer`. Answer: `user_admin`, 401, the viewer (`src/lib/auth/session.ts:22-27`).
+3. **Goal:** separate the two validation layers. **Check:** name one input Zod rejects that `assertSafeQueryDefinition()` would accept (a sort direction of `"sideways"`: `querySchemas.ts:78` vs `validateQuery.ts:82-88`), and one the reverse (operator `contains` on `totalCents`: allowed by the Zod enum, rejected at `validateQuery.ts:22-26`).
+4. **Goal:** read `executeInternal()` in the right order. **Check:** without looking, list the eight steps from permission check to `finalize()`; compare with the table in `docs/architecture/request-lifecycle.md`. The `RUNNING` row (line 80) comes before the cache lookup (line 89).
+5. **Goal:** understand why the SQL string is safe *and* why it is not proof of anything. **Check:** explain which parts of `compileQuery.ts` output come from user input (values: parameters only; field names: whitelisted; direction: Zod-checked only) and why none of it is executed.
+6. **Goal:** find the optimizer bug yourself. **Check:** in `optimizeQuery.ts:21-41`, ask "does `collectRules()` know whether it is inside an OR?" Then predict the result of `status = pending OR customerRegion = EMEA` on the seed data (correct: 90; the code returns 45).
+7. **Goal:** understand the cache key. **Check:** explain why the key includes `role` (`queryExecutionService.ts:76-78`), and what two different queries would need to share an entry (a 32-bit hash collision; see README F5).
+8. **Goal:** connect UI gates to server gates. **Check:** for each of `canPersist`, `canExecute` (`useQueryWorkbench.ts:184-189`) and `canManageStatus` (`SavedQueryList.tsx:29`), name the server check it mirrors. If you change one server rule, which client line must change too?
+9. **Goal:** write the first missing test. **Check:** implement "OR-group correctness" from `testing-rationale.md` and watch it fail before you fix `collectRules()`.

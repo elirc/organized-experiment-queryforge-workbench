@@ -133,7 +133,7 @@ Novel logic files:
 - `src/app/api/query-configs/route.ts`
 - `src/app/api/query-executions/route.ts`
 Reviewer focus:
-- `src/lib/auth/session.ts`: verify `requireSession()` rejects unknown users instead of defaulting silently; look around the header lookup.
+- `src/lib/auth/session.ts`: verify `requireSession()` rejects unknown users instead of defaulting silently; look around the header lookup. (Review result: unknown ids are rejected, but a missing header defaults silently to `user_admin` at `session.ts:22`. See the retrospective below.)
 - `src/lib/auth/permissions.ts`: verify `VIEWER` never gets `queries:execute`; look around `rolePermissions`.
 - `src/app/api/query-configs/route.ts`: verify `.parse()` runs before `QueryConfigService.create()`; look around `POST()`.
 What a junior reviewer might approve too quickly: A route that calls the service before validating request shape.
@@ -183,3 +183,22 @@ Reviewer focus:
 - `src/components/query-builder/FilterGroupEditor.tsx`: verify nested rule edits stay immutable; look around the change handlers.
 - `tests/services/queryConfigIsolation.test.ts`: verify the test is checking a truly private config, not a shared one.
 What a junior reviewer might approve too quickly: UI-only permission hiding without server-side enforcement tests.
+
+## Retrospective: journal claims vs code
+
+Each claim made above was checked against the source in a later review.
+
+| Journal claim | What the code does | Verdict |
+| --- | --- | --- |
+| Stage 2: "Model the production Postgres/Prisma schema now" | The schema exists but is never loaded; field names differ from runtime records (`configJson` vs `definition`, `parametersJson` vs `parameters`) and two denormalized names exist only at runtime (see `docs/architecture/domain-model.md`) | Partly |
+| Stage 4: "Compile to a parameterized SQL-like string for telemetry, while executing against a mock dataset using the same AST" | True, but the two interpretations differ: `contains` wildcards, string-vs-number equality (Reproduced) | Partly |
+| Decision 1: the AST "gives the strongest safety" | Holds for values and field names. Sort direction is only Zod-checked (Reproduced C4) | Mostly |
+| Decision 3: "keeps isolation real" | Real for saved-query metadata; `TEAM` is not a boundary (`queryConfigRepository.ts:26`) and order rows have no isolation at all | Partly |
+| Slice 1 reviewer focus: seed data "exercises pagination, multiple roles, and ownership" | Pagination and ownership yes; but region and status are perfectly correlated (`mockData.ts:98,100`), which hides the OR-narrowing bug, and the seeded `rowCount: 23` is wrong (actual 45) | Partly |
+| Slice 2 reviewer focus: `requireSession()` "rejects unknown users instead of defaulting silently" | Rejects unknown and empty ids, but **defaults silently to `user_admin` when the header is missing** (`session.ts:22`, Reproduced) | Wrong as stated |
+| Slice 3 reviewer focus: "`rowsScanned` reflects candidate size" | True; and that candidate set is exactly what is wrong under OR (finding F1) | True, with a caveat |
+| Slice 3 reviewer focus: "cache hits still create/finalize execution rows" | True (`queryExecutionService.ts:80-105`) | True |
+| Slice 4: "Returning `Forbidden` instead of `NotFound` for private configs leaks record existence" | Implemented for reads (`queryConfigRepository.ts:39-41`); writes to visible-but-not-owned configs return 403, which is fine | True |
+| Stage 6: tests "guard the most expensive production failure classes" | Four negative-path tests; none covers result correctness, which is where the most expensive bug (F1) lives | Partly |
+
+The pattern is consistent: the policy layer (who may do what) matches the journal well; the execution layer (whether the answer is right) was under-tested, and that is where every Reproduced bug sits.
